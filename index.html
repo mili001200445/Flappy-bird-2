@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Flappy Bird — Überarbeitet (Original-Look)</title>
+  <style>
+    :root{
+      --sky-top:#70c5ce;
+      --sky-bottom:#8ad8e6;
+      --pipe-green:#5fc96f;
+      --pipe-dark:#4aa85a;
+      --ground:#debf8b;
+      --text:#1b3b3d;
+    }
+    html,body{height:100%;}
+    body{
+      margin:0;display:flex;align-items:center;justify-content:center;background:linear-gradient(#bfefff, #e6fbff);font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, Arial;color:var(--text);
+    }
+    .wrap{display:flex;flex-direction:column;align-items:center;gap:10px}
+    canvas{image-rendering:optimizeSpeed;border-radius:6px;box-shadow:0 12px 30px rgba(0,0,0,0.25);touch-action:none}
+    h1{font-size:16px;margin:0}
+    .controls{font-size:13px;color:rgba(27,59,61,0.9)}
+    .note{font-size:12px;color:rgba(27,59,61,0.6)}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Flappy — Näher am Original</h1>
+    <div class="controls">Tippe / Leertaste = Flappen · R = Neustart</div>
+    <canvas id="c" width="288" height="512" aria-label="Flappy Bird Spiel"></canvas>
+    <div class="note">Speicher als <code>flappy.html</code>. Änderungen an Gameplay-Parametern in der JS-Variable <code>CONFIG</code>.</div>
+  </div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  // HiDPI scaling
+  function setupCanvas(){
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = 288, cssH = 512;
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    canvas.width = Math.floor(cssW * dpr);
+    canvas.height = Math.floor(cssH * dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  setupCanvas();
+  window.addEventListener('resize', setupCanvas);
+
+  // ---------------- CONFIG - Ändere hier Werte ----------------
+  const CONFIG = {
+    WIDTH: 288,
+    HEIGHT: 512,
+    GROUND_HEIGHT: 112,
+    PIPE_WIDTH: 52,
+    PIPE_GAP: 110,      // Abstand zwischen oberem und unterem Rohr
+    PIPE_INTERVAL: 1500, // ms zwischen den Pipes
+    PIPE_SPEED: 100,    // px/s
+    GRAVITY: 800,      // px/s^2
+    FLAP_STRENGTH: -250, // <- Hier die 'Hochgeh-Geschwindigkeit' (negativ = nach oben)
+    MAX_DROP_SPEED: 520,
+    BIRD_X: 80
+  };
+  // -----------------------------------------------------------
+
+  let lastTs = 0;
+  let pipes = []; // Jede Pipe ist ein Objekt {x, topY}
+  let spawnAcc = 0;
+  let score = 0, best = 0;
+  let state = 'menu'; // 'menu', 'playing', 'dead'
+
+  // Vogel
+  const bird = {
+    x: CONFIG.BIRD_X,
+    y: CONFIG.HEIGHT/2,
+    w: 34/2, // optisch: original vogel ~34x24 -> wir skalieren
+    h: 24/2,
+    vel: 0,
+    rot: 0,
+    frame:0, // flap frame
+    frameTimer:0
+  };
+
+  // Hilfsfunktionen
+  function rand(min,max){ return Math.random()*(max-min)+min; }
+
+  function reset(){
+    pipes = [];
+    spawnAcc = CONFIG.PIPE_INTERVAL - 600; // erstes Rohr kommt bald
+    score = 0;
+    bird.y = CONFIG.HEIGHT/2;
+    bird.vel = 0;
+    bird.rot = 0;
+    state = 'menu';
+  }
+
+  // Erstelle Pipe pair. topY ist Y des unteren Randes des oberen Rohrs.
+  function spawnPipe(){
+    const minTop = 36; // y des oberen rohr-unterrandes minimal
+    const maxTop = CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT - CONFIG.PIPE_GAP - 36;
+    const topY = Math.floor(rand(minTop, maxTop));
+    const x = CONFIG.WIDTH + CONFIG.PIPE_WIDTH;
+    pipes.push({x, topY, width: CONFIG.PIPE_WIDTH, passed:false});
+  }
+
+  // Kollision Kreis-Rechteck (zur einfachen Kollision)
+  function circleRect(cx, cy, r, rx, ry, rw, rh){
+    const closestX = Math.max(rx, Math.min(cx, rx+rw));
+    const closestY = Math.max(ry, Math.min(cy, ry+rh));
+    const dx = cx - closestX, dy = cy - closestY;
+    return (dx*dx + dy*dy) < (r*r);
+  }
+
+  // Input
+  function flap(){
+    if(state === 'menu') { state = 'playing'; }
+    if(state === 'dead') { reset(); return; }
+    bird.vel = CONFIG.FLAP_STRENGTH;
+    bird.frame = 1; bird.frameTimer = 0; // animiere Flügel
+  }
+  window.addEventListener('keydown', e => {
+    if(e.code === 'Space') { e.preventDefault(); flap(); }
+    if(e.key === 'r' || e.key === 'R'){ reset(); }
+  });
+  window.addEventListener('pointerdown', e => { flap(); });
+
+  // Update
+  function update(dt){
+    if(state === 'dead') return;
+
+    if(state === 'playing'){
+      // Physik Vogel
+      bird.vel += CONFIG.GRAVITY * dt;
+      if(bird.vel > CONFIG.MAX_DROP_SPEED) bird.vel = CONFIG.MAX_DROP_SPEED;
+      bird.y += bird.vel * dt;
+
+      // Rotation abhängig von Geschwindigkeit
+      bird.rot = Math.max(-0.6, Math.min(0.9, bird.vel / 500));
+
+      // Pipes bewegen
+      for(const p of pipes){ p.x -= CONFIG.PIPE_SPEED * dt; }
+
+      // Entferne alte Pipes
+      pipes = pipes.filter(p => p.x + p.width > -50);
+
+      // Spawn
+      spawnAcc += dt*1000;
+      if(spawnAcc >= CONFIG.PIPE_INTERVAL){ spawnAcc = 0; spawnPipe(); }
+
+      // Score + collision
+      for(const p of pipes){
+        // Wenn noch nicht gepasst und bird an pipe vorbei
+        if(!p.passed && p.x + p.width < bird.x - bird.w/2){ p.passed = true; score++; if(score>best) best=score; }
+
+        // Kollision top
+        const birdRadius = Math.max(bird.w,bird.h)/2 - 2;
+        if(circleRect(bird.x, bird.y, birdRadius, p.x, 0, p.width, p.topY)) state = 'dead';
+        // Kollision bottom
+        const groundTop = CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT;
+        if(circleRect(bird.x, bird.y, birdRadius, p.x, p.topY + CONFIG.PIPE_GAP, p.width, groundTop - (p.topY + CONFIG.PIPE_GAP))) state = 'dead';
+      }
+
+      // Boden
+      const groundTop = CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT;
+      if(bird.y + bird.h/2 >= groundTop){ bird.y = groundTop - bird.h/2; state = 'dead'; }
+      if(bird.y - bird.h/2 < 0) { bird.y = bird.h/2; bird.vel = 0; }
+    }
+
+    // Wing animation (simple 3-frame)
+    bird.frameTimer += dt;
+    if(bird.frameTimer > 0.12){ bird.frame = (bird.frame + 1) % 3; bird.frameTimer = 0; }
+  }
+
+  // Draw helpers
+  function drawBackground(){
+    // Himmel
+    const g = ctx.createLinearGradient(0,0,0,CONFIG.HEIGHT);
+    g.addColorStop(0,'#41a8dd');
+    g.addColorStop(1,'#8bd8e6');
+    ctx.fillStyle = g; ctx.fillRect(0,0,CONFIG.WIDTH,CONFIG.HEIGHT);
+
+    // einfache Wolken
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    drawCloud(30,60,1.0); drawCloud(180,40,0.8); drawCloud(230,110,0.7);
+  }
+  function drawCloud(x,y,scale){
+    ctx.save(); ctx.translate(x,y); ctx.scale(scale,scale);
+    ctx.beginPath(); ctx.ellipse(0,0,20,14,0,0,Math.PI*2); ctx.ellipse(22,0,18,13,0,0,Math.PI*2); ctx.ellipse(11,-8,18,12,0,0,Math.PI*2);
+    ctx.fill(); ctx.restore();
+  }
+
+  function drawPipes(){
+    for(const p of pipes){
+      // obere pipe
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--pipe-green') || '#5fc96f';
+      roundRect(ctx, p.x, 0, p.width, p.topY, 4, true, false);
+      // kappe oben
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--pipe-dark') || '#4aa85a';
+      ctx.fillRect(p.x - 2, Math.max(0, p.topY - 12), p.width + 4, 12);
+
+      // untere pipe
+      const bottomY = p.topY + CONFIG.PIPE_GAP;
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--pipe-green') || '#5fc96f';
+      roundRect(ctx, p.x, bottomY, p.width, CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT - bottomY, 4, true, false);
+      // kappe unten
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--pipe-dark') || '#4aa85a';
+      ctx.fillRect(p.x - 2, bottomY, p.width + 4, 12);
+    }
+  }
+
+  function drawGround(offset){
+    const y = CONFIG.HEIGHT - CONFIG.GROUND_HEIGHT;
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground') || '#debf8b';
+    ctx.fillRect(0, y, CONFIG.WIDTH, CONFIG.GROUND_HEIGHT);
+    // einfache Streifen
+    ctx.fillStyle = 'rgba(0,0,0,0.06)';
+    for(let i=0;i<20;i++){ ctx.fillRect((i*48 + offset) % 48 - 48, y+8, 24, 6); }
+  }
+
+  function drawBird(){
+    ctx.save();
+    ctx.translate(bird.x, bird.y);
+    ctx.rotate(bird.rot);
+
+    // body
+    ctx.fillStyle = '#ffde59';
+    roundRect(ctx, -bird.w/2, -bird.h/2, bird.w, bird.h, 6, true, false);
+
+    // beak
+    ctx.fillStyle = '#ff9f1c';
+    ctx.beginPath(); ctx.moveTo(bird.w/2 - 2, 0); ctx.lineTo(bird.w/2 + 8, -4); ctx.lineTo(bird.w/2 + 8, 4); ctx.closePath(); ctx.fill();
+
+    // eye
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(4, -4, 3, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(5, -4, 1.4, 0, Math.PI*2); ctx.fill();
+
+    // wing frames (simple)
+    ctx.fillStyle = '#f0c84a';
+    if(bird.frame === 0){ // up
+      ctx.beginPath(); ctx.ellipse(-2, 0, 9, 5, -0.7, 0, Math.PI*2); ctx.fill();
+    } else if(bird.frame === 1){ // mid
+      ctx.beginPath(); ctx.ellipse(-2, 2, 9, 4, -0.4, 0, Math.PI*2); ctx.fill();
+    } else { // down
+      ctx.beginPath(); ctx.ellipse(-2, 4, 9, 6, -0.2, 0, Math.PI*2); ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  function drawUI(){
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 32px system-ui'; ctx.textAlign = 'center';
+    if(state === 'menu'){
+      ctx.fillText('Flappy', CONFIG.WIDTH/2, 140);
+      ctx.font = '14px system-ui'; ctx.fillText('Tippe oder Leertaste zum Starten', CONFIG.WIDTH/2, 170);
+      ctx.fillText('R = Neustart', CONFIG.WIDTH/2, 190);
+    }
+    if(state === 'playing'){ ctx.fillText(score, CONFIG.WIDTH/2, 60); }
+    if(state === 'dead'){
+      ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(24, 140, CONFIG.WIDTH - 48, 140);
+      ctx.fillStyle = '#fff'; ctx.font = '24px system-ui'; ctx.fillText('Game Over', CONFIG.WIDTH/2, 180);
+      ctx.font = '16px system-ui'; ctx.fillText('Score: ' + score + '   Best: ' + best, CONFIG.WIDTH/2, 210);
+      ctx.fillText('Klicke oder R zum Neustart', CONFIG.WIDTH/2, 240);
+    }
+  }
+
+  // Utility: gerundetes Rechteck
+  function roundRect(ctx, x, y, w, h, r, fill, stroke){
+    if(typeof r === 'undefined') r = 2;
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+    if(fill) ctx.fill(); if(stroke) ctx.stroke();
+  }
+
+  // Haupt-Render
+  let groundOffset = 0;
+  function render(){
+    // Hintergrund
+    drawBackground();
+
+    // Pipes
+    drawPipes();
+
+    // Ground parallax
+    drawGround(Math.floor(groundOffset));
+
+    // Bird
+    drawBird();
+
+    // UI
+    drawUI();
+  }
+
+  // Loop
+  function loop(ts){
+    if(!lastTs) lastTs = ts; const dt = Math.min(0.05, (ts - lastTs)/1000); lastTs = ts;
+
+    update(dt);
+
+    // Ground movement
+    if(state === 'playing') groundOffset += CONFIG.PIPE_SPEED * dt * 0.6; else groundOffset += 0.3 * dt * CONFIG.PIPE_SPEED;
+
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // Initial spawn so pipes never overlap: spawn only after interval and maintain interval
+  reset();
+  requestAnimationFrame(loop);
+
+  // Komfort: expose some values in global for Debugging (nur falls nötig)
+  window.FLAPPY = { CONFIG, bird, pipes };
+
+})();
+</script>
+</body>
+</html>
